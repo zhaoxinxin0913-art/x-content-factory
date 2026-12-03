@@ -124,9 +124,11 @@ async function scrapeX(url,token,maxCount){
   const b=await puppeteer.launch({executablePath:CHROME_PATH,headless:'new',args:['--no-sandbox','--disable-setuid-sandbox','--disable-blink-features=AutomationControlled','--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36']});
   const p=await b.newPage();await p.setViewport({width:1280,height:900});
   await p.setExtraHTTPHeaders({'Accept-Language':'en-US,en;q=0.9'});
-  await p.goto('https://x.com',{waitUntil:'domcontentloaded',timeout:15000});
-  await p.evaluate(t=>{document.cookie=`auth_token=${t}; domain=.x.com; path=/; secure`;},token);
-  await new Promise(r=>setTimeout(r,1000));
+  // CDP层注入cookie（避免SecurityError，省去首页导航）
+  await p.setCookie(
+    { name:'auth_token', value:token, domain:'.x.com', path:'/', secure:true, httpOnly:false },
+    { name:'auth_token', value:token, domain:'.twitter.com', path:'/', secure:true, httpOnly:false }
+  );
   const m=url.match(/x\.com\/(\w+)/),handle=m?m[1]:'unknown';
   await p.goto(`https://x.com/${handle}`,{waitUntil:'domcontentloaded',timeout:60000});
   await p.waitForSelector('[data-testid="tweet"]',{timeout:30000});
