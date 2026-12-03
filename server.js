@@ -708,9 +708,9 @@ async function getBrowser() {
       // 测试浏览器是否还活着
       await browserInstance.version();
       
-      // 批量处理时，每8次操作强制重启浏览器（刷新Cookie状态，防止实例老化坏死）
-      if (browserUseCount >= 8) {
-        console.log('🔄 浏览器已使用8次，重启以刷新状态');
+      // 批量处理时，每5次操作强制重启浏览器（新实例不易被X限流，实测全新实例成功率最高）
+      if (browserUseCount >= 5) {
+        console.log('🔄 浏览器已使用5次，重启以刷新状态（防限流）');
         try {
           await browserInstance.close();
         } catch (e) {}
@@ -771,17 +771,22 @@ async function checkTokenHealth(token){
       { name:'auth_token', value:token, domain:'.x.com', path:'/', secure:true, httpOnly:false },
       { name:'auth_token', value:token, domain:'.twitter.com', path:'/', secure:true, httpOnly:false }
     );
-    // 用Elon一条稳定存在的帖子做探针
-    await p.goto('https://x.com/elonmusk/status/1', {waitUntil:'domcontentloaded', timeout:45000}).catch(()=>{});
-    await p.goto('https://x.com/home', {waitUntil:'domcontentloaded', timeout:45000});
-    await new Promise(r=>setTimeout(r,3000));
-    const r = await p.evaluate(()=>({
-      isLogin: !!document.querySelector('input[name="text"]') || /\/i\/flow\/login|\/login/.test(location.href),
-      hasTimeline: !!document.querySelector('[data-testid="primaryColumn"]') || !!document.querySelector('article'),
-      title: document.title
-    }));
-    // 有时间线 or 不是登录页 = token有效
-    const valid = r.hasTimeline && !r.isLogin;
+    // 用单条稳定帖子探活（比/home时间线更轻、更不易被限流误判）
+    await p.goto('https://x.com/Twitter/status/1445078208190291973', {waitUntil:'domcontentloaded', timeout:45000});
+    // 轮询等待，最多8秒
+    let probe = { isLogin:false, hasTweet:false, title:'' };
+    for(let i=0;i<8;i++){
+      await new Promise(r=>setTimeout(r,1000));
+      probe = await p.evaluate(()=>({
+        isLogin: !!document.querySelector('input[name="text"]') || /\/i\/flow\/login|\/login/.test(location.href),
+        hasTweet: !!document.querySelector('article[data-testid="tweet"]') || !!document.querySelector('article'),
+        title: document.title
+      }));
+      if(probe.hasTweet || probe.isLogin) break;
+    }
+    const r = probe;
+    // 加载到推文 且 不是登录页 = token有效
+    const valid = r.hasTweet && !r.isLogin;
     return { valid, detail: r };
   } catch (e) {
     return { valid: false, error: e.message };
@@ -808,7 +813,7 @@ async function scrapePost(postUrl,token){
     
     // 轮询等待推文加载（增强版：更多次数，智能重试）
     let tweetFound=false;
-    for(let i=0;i<10;i++){ // 10次轮询
+    for(let i=0;i<16;i++){ // 16次轮询（覆盖限流导致的慢加载，独立测实测可达6-10秒）
       await new Promise(r=>setTimeout(r,1000)); // 轮询间隔1秒
       
       // 检查是否加载到推文
@@ -844,6 +849,12 @@ async function scrapePost(postUrl,token){
         console.log('   ⚠️  推文未加载，重新加载页面...');
         await p.reload({waitUntil:'domcontentloaded'});
         await new Promise(r=>setTimeout(r,2000)); // reload后等待2秒
+      }
+      // 第11次仍失败，再重载一次（限流场景二次挽回）
+      if(i===10){
+        console.log('   ⚠️  推文仍未加载，二次重载...');
+        await p.reload({waitUntil:'domcontentloaded'});
+        await new Promise(r=>setTimeout(r,2500));
       }
     }
     if(!tweetFound) throw new Error('无法加载推文，请检查链接或 token 是否有效');
