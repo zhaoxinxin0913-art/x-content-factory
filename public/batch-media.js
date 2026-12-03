@@ -57,6 +57,28 @@ async function runBatchMedia() {
   // 自动分批：每批8条，避免单次请求过长导致 failed to fetch
   const BATCH_SIZE = 8;
   const totalBatches = Math.ceil(urls.length / BATCH_SIZE);
+
+  // ① 开抓前先探活 token，失效立即停止，避免整批白跑
+  MA('🔑 正在检查 Token 有效性...', 'info');
+  try {
+    const ck = await fetch('/api/check-token', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ token: t })
+    });
+    const ckd = await ck.json();
+    if (!ckd.valid) {
+      MA('❌ Token 已失效或无法验证，请重新获取 auth_token 后再试！', 'err');
+      MA('   (失效原因: ' + (ckd.error || ckd.detail && ckd.detail.isLogin ? '跳转到登录页' : '未加载到内容') + ')', 'err');
+      MB.disabled = false;
+      MB.textContent = '🎬 开始搬运';
+      return;
+    }
+    MA('✅ Token 有效，开始抓取', 'ok');
+  } catch(e) {
+    MA('⚠️ Token 检查失败(' + e.message + ')，仍继续尝试抓取...', 'info');
+  }
+
   MA('📦 共 ' + urls.length + ' 条，自动分 ' + totalBatches + ' 波处理（每波' + BATCH_SIZE + '条）...', 'info');
 
   // 累积合并各波结果
@@ -95,6 +117,42 @@ async function runBatchMedia() {
       if (bd.results) d.results = d.results.concat(bd.results);
       if (bd.errors) d.errors = d.errors.concat(bd.errors);
       MA('✅ 第 ' + (bi + 1) + '/' + totalBatches + ' 波完成: ' + (bd.succeeded||0) + ' 成功, ' + (bd.failed||0) + ' 失败', 'ok');
+    }
+
+    // ④ 失败链接单独重试通道：首轮失败的链接换新实例再跑一轮
+    if (d.errors.length > 0) {
+      const retryUrls = d.errors.map(function(e){ return e.url; }).filter(Boolean);
+      if (retryUrls.length > 0) {
+        MA('🔁 对 ' + retryUrls.length + ' 条失败链接发起二次重试...', 'info');
+        MB.textContent = '🔁 重试失败项 (' + retryUrls.length + '条)...';
+        // 清空旧的失败记录，重试结果重新累计
+        d.errors = [];
+        const prevFailed = d.failed;
+        d.failed = 0;
+        for (let ri = 0; ri < retryUrls.length; ri += BATCH_SIZE) {
+          const rchunk = retryUrls.slice(ri, ri + BATCH_SIZE);
+          try {
+            const rr = await fetch('/api/batch-media', {
+              method: 'POST',
+              headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({urls: rchunk, token: t})
+            });
+            const rbd = await rr.json();
+            if (rbd.error) {
+              rchunk.forEach(function(u){ d.failed++; d.errors.push({url: u, error: rbd.error}); });
+              continue;
+            }
+            d.succeeded += rbd.succeeded || 0;
+            d.failed += rbd.failed || 0;
+            if (rbd.results) d.results = d.results.concat(rbd.results);
+            if (rbd.errors) d.errors = d.errors.concat(rbd.errors);
+          } catch(e) {
+            rchunk.forEach(function(u){ d.failed++; d.errors.push({url: u, error: '重试网络异常: ' + e.message}); });
+          }
+        }
+        const rescued = prevFailed - d.failed;
+        MA('🔁 重试完成，挽回 ' + (rescued > 0 ? rescued : 0) + ' 条', rescued > 0 ? 'ok' : 'info');
+      }
     }
 
     MA('🎉 全部完成: ' + d.succeeded + ' 成功, ' + d.failed + ' 失败', 'ok');

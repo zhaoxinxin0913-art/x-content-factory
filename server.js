@@ -706,9 +706,9 @@ async function getBrowser() {
       // 测试浏览器是否还活着
       await browserInstance.version();
       
-      // 批量处理时，每10次操作强制重启浏览器（刷新Cookie状态）
-      if (browserUseCount > 10) {
-        console.log('🔄 浏览器已使用10次，重启以刷新状态');
+      // 批量处理时，每8次操作强制重启浏览器（刷新Cookie状态，防止实例老化坏死）
+      if (browserUseCount >= 8) {
+        console.log('🔄 浏览器已使用8次，重启以刷新状态');
         try {
           await browserInstance.close();
         } catch (e) {}
@@ -758,6 +758,36 @@ async function getBrowser() {
   return browserInstance;
 }
 
+// ① Token健康自检：用一条稳定帖子探活，判断token是否有效
+async function checkTokenHealth(token){
+  let p;
+  try {
+    const b = await getBrowser();
+    p = await b.newPage();
+    await p.setViewport({width:1280,height:900});
+    await p.setCookie(
+      { name:'auth_token', value:token, domain:'.x.com', path:'/', secure:true, httpOnly:false },
+      { name:'auth_token', value:token, domain:'.twitter.com', path:'/', secure:true, httpOnly:false }
+    );
+    // 用Elon一条稳定存在的帖子做探针
+    await p.goto('https://x.com/elonmusk/status/1', {waitUntil:'domcontentloaded', timeout:45000}).catch(()=>{});
+    await p.goto('https://x.com/home', {waitUntil:'domcontentloaded', timeout:45000});
+    await new Promise(r=>setTimeout(r,3000));
+    const r = await p.evaluate(()=>({
+      isLogin: !!document.querySelector('input[name="text"]') || /\/i\/flow\/login|\/login/.test(location.href),
+      hasTimeline: !!document.querySelector('[data-testid="primaryColumn"]') || !!document.querySelector('article'),
+      title: document.title
+    }));
+    // 有时间线 or 不是登录页 = token有效
+    const valid = r.hasTimeline && !r.isLogin;
+    return { valid, detail: r };
+  } catch (e) {
+    return { valid: false, error: e.message };
+  } finally {
+    if (p) { try { await p.close(); } catch(e){} }
+  }
+}
+
 // ============================================================
 // 媒体搬运模块
 // ============================================================
@@ -766,24 +796,11 @@ async function scrapePost(postUrl,token){
   const p=await b.newPage();
   try {
     await p.setViewport({width:1280,height:900});
-    await p.goto('https://x.com',{waitUntil:'domcontentloaded',timeout:45000});
-    await p.evaluate(t=>{document.cookie=`auth_token=${t}; domain=.x.com; path=/; secure`;},token);
-    
-    // 验证Cookie是否设置成功
-    await new Promise(r=>setTimeout(r,300));
-    const cookieSet = await p.evaluate(()=>document.cookie.includes('auth_token'));
-    if (!cookieSet) {
-      console.log('⚠️  Cookie设置失败，重新尝试');
-      await p.setCookie({
-        name: 'auth_token',
-        value: token,
-        domain: '.x.com',
-        path: '/',
-        secure: true,
-        httpOnly: false
-      });
-      await new Promise(r=>setTimeout(r,500));
-    }
+    // ② CDP层注入cookie（不依赖document，避免SecurityError；省去首页导航更快更稳）
+    await p.setCookie(
+      { name:'auth_token', value:token, domain:'.x.com', path:'/', secure:true, httpOnly:false },
+      { name:'auth_token', value:token, domain:'.twitter.com', path:'/', secure:true, httpOnly:false }
+    );
     
     await p.goto(postUrl,{waitUntil:'domcontentloaded',timeout:60000});
     
@@ -1272,6 +1289,25 @@ const server=http.createServer(async(req,res)=>{
         console.error('发送到飞书失败:',e);
         res.writeHead(500,{'Content-Type':'application/json'});
         res.end(JSON.stringify({error:e.message}));
+      }
+    });return;
+  }
+  // ① Token健康自检 API
+  if(u.pathname==='/api/check-token'&&req.method==='POST'){
+    let body='';req.on('data',c=>body+=c);req.on('end',async()=>{
+      try{
+        const{token}=JSON.parse(body);
+        if(!token){
+          res.writeHead(400,{'Content-Type':'application/json'});
+          res.end(JSON.stringify({valid:false,error:'缺少token'}));
+          return;
+        }
+        const result=await checkTokenHealth(token);
+        res.writeHead(200,{'Content-Type':'application/json'});
+        res.end(JSON.stringify(result));
+      }catch(e){
+        res.writeHead(400,{'Content-Type':'application/json'});
+        res.end(JSON.stringify({valid:false,error:e.message}));
       }
     });return;
   }

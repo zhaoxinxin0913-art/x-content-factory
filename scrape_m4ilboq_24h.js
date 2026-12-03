@@ -1,85 +1,139 @@
-const puppeteer=require('puppeteer');
-const fs=require('fs');
-const CHROME_PATH='/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const TOKEN='87bdda5811e2219112a546694402dec91268a59f';
-const CT0='08a30b2749c78b31cb802eb8ac0c064ebe7d67e6';
-const HANDLE='m4ilboq';
+const puppeteer = require('puppeteer');
+const fs = require('fs');
 
-const Q_WORDS=/มั้ย|ไหม|ม้าย|ป้ะ|อะไร|ไหน|ยังไง|ใคร|เมื่อไหร่|ทำไม|กี่|หรือ|คะ|ครับ|ป่าว|ไหมอ่ะ|มั๊ย/;
-const THAI=/[\u0E00-\u0E7F]/;
+const CHROME_PATH = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+const AUTH_TOKEN = '87bdda5811e2219112a546694402dec91268a59f';
+const CT0 = '08a30b2749c78b31cb802eb8ac0c064ebe7d67e6';
+const HANDLE = 'm4ilboq';
+const PROXY = 'http://127.0.0.1:7890';
 
-(async()=>{
-  const b=await puppeteer.launch({
-    executablePath:CHROME_PATH,
-    headless:true,
-    args:['--no-sandbox','--disable-setuid-sandbox','--proxy-server=http://127.0.0.1:7890','--disable-blink-features=AutomationControlled','--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36']
+const NOW = Date.now();
+const HOURS = 24;
+const CUTOFF = NOW - HOURS * 3600 * 1000;
+
+// 提问信号（泰语疑问词）
+const INTERACT_SIGNALS = /มั้ย|ไหม|อะไร|ไหน|ยังไง|ใคร|ทำไม|คิดว่า|ชอบ|แนะนำ|เคย|หรือ|บ้าง|เมื่อไหร่|กี่|ม้าย|ป้ะ|\?/;
+const EXCLUDE_PLATFORM = /(?:ig|instagram|tiktok|ติ๊กต๊อก|line ?@|ไลน์|youtube|yt|subscribe|ซับ|ช่อง|คลิป(?:ลิ้งค์|ลิงก์)|bio|link in|linktree)/i;
+
+function isQuestion(t) {
+  if (!t || t.length < 15) return false;
+  if (EXCLUDE_PLATFORM.test(t)) return false;
+  return INTERACT_SIGNALS.test(t);
+}
+
+(async () => {
+  const browser = await puppeteer.launch({
+    executablePath: CHROME_PATH,
+    headless: true,
+    args: [
+      '--no-sandbox',
+      '--disable-setuid-sandbox',
+      '--disable-blink-features=AutomationControlled',
+      `--proxy-server=${PROXY}`,
+      '--user-agent=Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+    ]
   });
-  const p=await b.newPage();
-  await p.setViewport({width:1280,height:900});
-  await p.setExtraHTTPHeaders({'Accept-Language':'th-TH,th;q=0.9,en;q=0.8'});
-  await p.goto('https://x.com',{waitUntil:'domcontentloaded',timeout:60000});
-  await p.evaluate((t,c)=>{document.cookie=`auth_token=${t}; domain=.x.com; path=/; secure`;document.cookie=`ct0=${c}; domain=.x.com; path=/`;},TOKEN,CT0);
-  await new Promise(r=>setTimeout(r,1200));
-  await p.goto(`https://x.com/${HANDLE}`,{waitUntil:'domcontentloaded',timeout:60000});
-  try{await p.waitForSelector('[data-testid="tweet"]',{timeout:30000});}catch(e){}
-  await new Promise(r=>setTimeout(r,2000));
 
-  const seen=new Map();
-  let noNew=0;
-  for(let s=0;s<25&&noNew<4;s++){
-    const np=await p.evaluate(()=>{
-      const f=[];
-      document.querySelectorAll('[data-testid="tweet"]').forEach(a=>{
-        const t=a.querySelector('[data-testid="tweetText"]')?.innerText||'';
-        if(!t)return;
-        const link=a.querySelector('a[href*="/status/"]');
-        const href=link?link.getAttribute('href'):'';
-        const dt=a.querySelector('time')?.getAttribute('datetime')||'';
-        const aria=a.querySelector('[role="group"]')?.getAttribute('aria-label')||'';
-        f.push({text:t.trim().replace(/\n+/g,' '),dt,href,aria});
-      });
-      return f;
-    });
-    let added=0;
-    for(const x of np){
-      if(!x.dt)continue;
-      const key=x.href||x.text.substring(0,60);
-      if(!seen.has(key)){seen.set(key,x);added++;}
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 900 });
+    await page.setExtraHTTPHeaders({ 'Accept-Language': 'en-US,en;q=0.9' });
+
+    console.log('[1] goto x.com ...');
+    await page.goto('https://x.com', { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.evaluate((t, c) => {
+      document.cookie = `auth_token=${t}; domain=.x.com; path=/; secure`;
+      document.cookie = `ct0=${c}; domain=.x.com; path=/; secure`;
+    }, AUTH_TOKEN, CT0);
+    await new Promise(r => setTimeout(r, 1200));
+
+    console.log('[2] goto profile ...');
+    await page.goto(`https://x.com/${HANDLE}`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+    try {
+      await page.waitForSelector('[data-testid="tweet"]', { timeout: 30000 });
+    } catch (e) {
+      console.log('WARN: no tweet selector found, snapshot title:', await page.title());
     }
-    if(added===0)noNew++;else noNew=0;
-    await p.evaluate(()=>window.scrollBy(0,3500));
-    await new Promise(r=>setTimeout(r,1300));
+    await new Promise(r => setTimeout(r, 2000));
+
+    // 检查是否登录态有效
+    const loginState = await page.evaluate(() => {
+      const loginBtn = document.querySelector('a[href="/login"]');
+      return loginBtn ? 'NOT_LOGGED_IN' : 'LOGGED_IN';
+    });
+    console.log('[3] login state:', loginState);
+
+    const seen = new Map();
+    let reachedOld = false;
+
+    for (let s = 0; s < 30; s++) {
+      const batch = await page.evaluate(() => {
+        const out = [];
+        document.querySelectorAll('[data-testid="tweet"]').forEach(a => {
+          const text = a.querySelector('[data-testid="tweetText"]')?.innerText || '';
+          if (!text) return;
+          const link = a.querySelector('a[href*="/status/"]');
+          const href = link ? link.getAttribute('href') : '';
+          const timeEl = a.querySelector('time');
+          const dt = timeEl ? timeEl.getAttribute('datetime') : '';
+          const aria = a.querySelector('[role="group"]')?.getAttribute('aria-label') || '';
+          out.push({ text, href, dt, aria });
+        });
+        return out;
+      });
+
+      for (const x of batch) {
+        const key = x.text.substring(0, 60);
+        if (seen.has(key)) continue;
+        seen.set(key, x);
+        if (x.dt) {
+          const t = new Date(x.dt).getTime();
+          if (t < CUTOFF) { reachedOld = true; }
+        }
+      }
+
+      if (seen.size >= 60 || reachedOld) break;
+      await page.evaluate(() => window.scrollBy(0, 3000));
+      await new Promise(r => setTimeout(r, 1000));
+    }
+
+    // 过滤最近24小时 + 提问帖
+    const recent = [];
+    for (const x of seen.values()) {
+      if (!x.dt) continue;
+      const t = new Date(x.dt).getTime();
+      if (t < CUTOFF || t > NOW + 60 * 60 * 1000) continue; // 未来时间戳容错
+      if (isQuestion(x.text)) {
+        recent.push({
+          q: x.text.trim().replace(/\n+/g, ' '),
+          datetime: x.dt,
+          aria: x.aria,
+          link: x.href ? `https://x.com${x.href}` : ''
+        });
+      }
+    }
+
+    // 去重 + 按时间倒序
+    recent.sort((a, b) => new Date(b.datetime) - new Date(a.datetime));
+
+    console.log('[4] total posts scraped:', seen.size, '| in last 24h (question):', recent.length);
+
+    fs.writeFileSync('/tmp/m4ilboq_posts.json', JSON.stringify({
+      handle: HANDLE,
+      scrapedAt: new Date().toISOString(),
+      loginState,
+      totalScraped: seen.size,
+      questionPosts24h: recent.length,
+      posts: recent
+    }, null, 2));
+
+    console.log(JSON.stringify(recent.map(p => ({
+      dt: p.datetime,
+      q: p.q.substring(0, 120),
+      aria: p.aria,
+      link: p.link
+    })), null, 2));
+  } finally {
+    await browser.close();
   }
-  await b.close();
-
-  const now=new Date();
-  const cutoff=now.getTime()-24*3600*1000;
-  const all=[...seen.values()].map(x=>({...x,ts:new Date(x.dt).getTime()}));
-  // sort by timestamp desc
-  all.sort((a,b)=>b.ts-a.ts);
-
-  const result={
-    handle:HANDLE,
-    now:now.toISOString(),
-    cutoff:new Date(cutoff).toISOString(),
-    totalScraped:all.length,
-    last24h:[],
-    questionPosts:[],
-    allPosts:[]
-  };
-
-  for(const x of all){
-    const in24=x.ts>=cutoff;
-    const record={text:x.text,dt:x.dt,aria:x.aria,link:x.href?`https://x.com${x.href}`:'',inLast24h:in24,isThai:THAI.test(x.text),isQuestion:Q_WORDS.test(x.text)};
-    result.allPosts.push(record);
-    if(in24)result.last24h.push(record);
-    if(in24&&THAI.test(x.text)&&Q_WORDS.test(x.text))result.questionPosts.push(record);
-  }
-
-  fs.writeFileSync('/Users/zhaoxinxin/x-content-factory/output/m4ilboq_scrape.json',JSON.stringify(result,null,2));
-  console.log(JSON.stringify({totalScraped:all.length,last24hCount:result.last24h.length,questionCount:result.questionPosts.length},null,2));
-  console.log('=== QUESTION POSTS (last 24h) ===');
-  result.questionPosts.forEach((q,i)=>{
-    console.log(`\n[${i+1}] ${q.dt}\nTH: ${q.text}\nLINK: ${q.link}\nARIA: ${q.aria}`);
-  });
-})().catch(e=>{console.error('ERROR',e.message);process.exit(1)});
+})().catch(e => { console.error('FATAL', e); process.exit(1); });
