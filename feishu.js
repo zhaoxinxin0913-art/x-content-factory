@@ -125,6 +125,27 @@ function uploadFile(token, filePath, baseId) {
   });
 }
 
+// 获取某个数据表的字段名列表（用于动态适配不同子表的字段结构）
+function getTableFields(token, baseId, tableId) {
+  return new Promise((resolve) => {
+    https.get({
+      hostname: 'open.feishu.cn',
+      path: `/open-apis/bitable/v1/apps/${baseId}/tables/${tableId}/fields?page_size=100`,
+      headers: { 'Authorization': `Bearer ${token}` },
+      timeout: 15000
+    }, (res) => {
+      let b = '';
+      res.on('data', c => b += c);
+      res.on('end', () => {
+        try {
+          const j = JSON.parse(b);
+          resolve(j.code === 0 ? j.data.items.map(f => f.field_name) : []);
+        } catch (e) { resolve([]); }
+      });
+    }).on('error', () => resolve([])).on('timeout', () => resolve([]));
+  });
+}
+
 // 添加记录到多维表格
 async function addRecord(token, data, baseId, tableId) {
   const useBase = baseId || BASE_ID;
@@ -145,43 +166,44 @@ async function addRecord(token, data, baseId, tableId) {
     }
   }
 
-  // 构建记录（使用中文字段名）
-  const fields = {
-    '帖子内容': data.content || '',  // 原文
-    'Tag名称': data.tags || '',        // 原文标签
-    '是否匿名': '否',
-    '随机账号': '是'  // 固定选择"是"
-  };
-  
+  // 🔑 动态获取目标表字段，只写入实际存在的字段（不同子表字段名不一致）
+  const tableFields = await getTableFields(token, useBase, useTable);
+  const has = (name) => tableFields.length === 0 || tableFields.includes(name);
+  // 在候选别名里选目标表真正存在的那个字段名
+  const pick = (aliases) => aliases.find(a => tableFields.includes(a));
+  console.log(`🔍 目标表字段(${tableFields.length}): ${tableFields.join(', ')}`);
+
+  // 计算各字段值
+  const typeVal = data.mediaType === '视频' ? '视频' : (data.images > 0 ? '图片' : '文字');
+  const text = data.content || '';
+  let regionVal = 'OTHERS';
+  if (/[\u0E00-\u0E7F]/.test(text)) regionVal = 'TH';
+  else if (/[ก-๙]/.test(text) || text.includes('ng') || text.includes('mga')) regionVal = 'PH';
+
+  // 构建记录：公共字段 + 别名适配字段，逐个判断存在性
+  const fields = {};
+  if (has('帖子内容')) fields['帖子内容'] = data.content || '';
+  if (has('Tag名称')) fields['Tag名称'] = data.tags || '';
+  if (has('帖子类型')) fields['帖子类型'] = typeVal;
+  if (has('随机账号')) fields['随机账号'] = '是';
+  // 匿名字段别名：是否匿名 / 匿名状态
+  const anonField = pick(['是否匿名', '匿名状态']);
+  if (anonField) fields[anonField] = '否';
+  // 区域字段别名：帖子区域 / 帖子地区
+  const regionField = pick(['帖子区域', '帖子地区']);
+  if (regionField) fields[regionField] = regionVal;
+
   console.log('📝 准备写入字段:', JSON.stringify({
-    帖子内容长度: fields['帖子内容'].length,
+    帖子内容长度: (fields['帖子内容'] || '').length,
     Tag名称: fields['Tag名称'],
-    原始content: data.content?.substring(0,30),
-    原始tags: data.tags
+    原始content: data.content?.substring(0, 30)
   }));
 
-  // 帖子类型（单选，用中文名称）
-  if (data.mediaType === '视频') {
-    fields['帖子类型'] = '视频';
-  } else if (data.images > 0) {
-    fields['帖子类型'] = '图片';
-  } else {
-    fields['帖子类型'] = '文字';
-  }
-
-  // 帖子区域（根据原文语言自动识别）
-  const text = data.content || '';
-  if (/[\u0E00-\u0E7F]/.test(text)) {
-    fields['帖子区域'] = 'TH'; // 泰文
-  } else if (/[ก-๙]/.test(text) || text.includes('ng') || text.includes('mga')) {
-    fields['帖子区域'] = 'PH'; // 菲律宾语
-  } else {
-    fields['帖子区域'] = 'OTHERS';
-  }
-
-  if (fileTokens.length > 0) {
+  if (fileTokens.length > 0 && has('附件')) {
     console.log(`📎 附件tokens:`, JSON.stringify(fileTokens));
     fields['附件'] = fileTokens;
+  } else if (fileTokens.length > 0) {
+    console.log('⚠️  目标表无「附件」字段，跳过附件');
   } else {
     console.log('⚠️  没有成功上传的附件');
   }
