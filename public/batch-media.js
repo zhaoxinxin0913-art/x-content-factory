@@ -55,7 +55,7 @@ async function runBatchMedia() {
   }
   
   // 自动分批：每批8条，避免单次请求过长导致 failed to fetch
-  const BATCH_SIZE = 8;
+  const BATCH_SIZE = 5;
   const totalBatches = Math.ceil(urls.length / BATCH_SIZE);
 
   // ① 开抓前先探活 token，失效立即停止，避免整批白跑
