@@ -34,14 +34,14 @@ async function runBatchMedia() {
   const ML = document.getElementById('mlog');
   const MR = document.getElementById('mresult');
   
-  if (!urlsText || !t) return alert('请填写链接和 auth_token');
+  if (!urlsText || !t) return alert(T('fillLinkToken'));
   
   const urls = urlsText.split('\n').map(u => u.trim()).filter(u => u);
-  if (urls.length === 0) return alert('请至少输入一个链接');
-  if (urls.length > 40) return alert('单次最多处理40条');
+  if (urls.length === 0) return alert(T('atLeastOne'));
+  if (urls.length > 40) return alert(T('max40'));
   
   MB.disabled = true;
-  MB.textContent = '⏳ 批量处理中 (' + urls.length + '条)...';
+  MB.textContent = T('batchProcessing', {n: urls.length});
   MR.classList.remove('show');
   ML.innerHTML = '';
   ML.classList.add('show');
@@ -59,7 +59,7 @@ async function runBatchMedia() {
   const totalBatches = Math.ceil(urls.length / BATCH_SIZE);
 
   // ① 开抓前先探活 token，失效立即停止，避免整批白跑
-  MA('🔑 正在检查 Token 有效性...', 'info');
+  MA(T('checkingToken'), 'info');
   try {
     const ck = await fetch('/api/check-token', {
       method: 'POST',
@@ -68,18 +68,18 @@ async function runBatchMedia() {
     });
     const ckd = await ck.json();
     if (!ckd.valid) {
-      MA('❌ Token 已失效或无法验证，请重新获取 auth_token 后再试！', 'err');
-      MA('   (失效原因: ' + (ckd.error || ckd.detail && ckd.detail.isLogin ? '跳转到登录页' : '未加载到内容') + ')', 'err');
+      MA(T('tokenInvalid'), 'err');
+      MA('   (' + (ckd.error || (ckd.detail && ckd.detail.isLogin ? T('reasonLogin') : T('reasonNoContent'))) + ')', 'err');
       MB.disabled = false;
-      MB.textContent = '🎬 开始搬运';
+      MB.textContent = T('btnMedia');
       return;
     }
-    MA('✅ Token 有效，开始抓取', 'ok');
+    MA(T('tokenValid'), 'ok');
   } catch(e) {
-    MA('⚠️ Token 检查失败(' + e.message + ')，仍继续尝试抓取...', 'info');
+    MA(T('tokenCheckFail', {n: e.message}), 'info');
   }
 
-  MA('📦 共 ' + urls.length + ' 条，自动分 ' + totalBatches + ' 波处理（每波' + BATCH_SIZE + '条）...', 'info');
+  MA(T('splitInfo', {a: urls.length, b: totalBatches, n: BATCH_SIZE}), 'info');
 
   // 累积合并各波结果
   const d = { total: urls.length, succeeded: 0, failed: 0, results: [], errors: [] };
@@ -87,8 +87,8 @@ async function runBatchMedia() {
   try {
     for (let bi = 0; bi < totalBatches; bi++) {
       const chunk = urls.slice(bi * BATCH_SIZE, (bi + 1) * BATCH_SIZE);
-      MA('🚀 第 ' + (bi + 1) + '/' + totalBatches + ' 波开始（' + chunk.length + '条）...', 'info');
-      MB.textContent = '⏳ 处理中 (第' + (bi + 1) + '/' + totalBatches + '波)...';
+      MA(T('waveStart', {a: bi + 1, b: totalBatches, n: chunk.length}), 'info');
+      MB.textContent = T('waveProcessing', {a: bi + 1, b: totalBatches});
 
       let bd;
       try {
@@ -100,13 +100,13 @@ async function runBatchMedia() {
         bd = await r.json();
       } catch(e) {
         // 单波网络失败：标记该波全部为失败，继续下一波，不中断整体
-        MA('⚠️ 第 ' + (bi + 1) + ' 波网络异常: ' + e.message + '，该波跳过', 'err');
-        chunk.forEach(function(u){ d.failed++; d.errors.push({url: u, error: '网络异常: ' + e.message}); });
+        MA(T('waveNetErr', {n: bi + 1}) + ': ' + e.message, 'err');
+        chunk.forEach(function(u){ d.failed++; d.errors.push({url: u, error: T('netError') + ': ' + e.message}); });
         continue;
       }
 
       if (bd.error) {
-        MA('⚠️ 第 ' + (bi + 1) + ' 波返回错误: ' + bd.error, 'err');
+        MA(T('waveRetErr', {n: bi + 1}) + ': ' + bd.error, 'err');
         chunk.forEach(function(u){ d.failed++; d.errors.push({url: u, error: bd.error}); });
         continue;
       }
@@ -116,15 +116,15 @@ async function runBatchMedia() {
       d.failed += bd.failed || 0;
       if (bd.results) d.results = d.results.concat(bd.results);
       if (bd.errors) d.errors = d.errors.concat(bd.errors);
-      MA('✅ 第 ' + (bi + 1) + '/' + totalBatches + ' 波完成: ' + (bd.succeeded||0) + ' 成功, ' + (bd.failed||0) + ' 失败', 'ok');
+      MA(T('waveDone', {a: bi + 1, b: totalBatches, n: bd.succeeded||0}) + ', ' + (bd.failed||0) + ' ' + T('failLbl'), 'ok');
     }
 
     // ④ 失败链接单独重试通道：首轮失败的链接换新实例再跑一轮
     if (d.errors.length > 0) {
       const retryUrls = d.errors.map(function(e){ return e.url; }).filter(Boolean);
       if (retryUrls.length > 0) {
-        MA('🔁 对 ' + retryUrls.length + ' 条失败链接发起二次重试...', 'info');
-        MB.textContent = '🔁 重试失败项 (' + retryUrls.length + '条)...';
+        MA(T('retryStart', {n: retryUrls.length}), 'info');
+        MB.textContent = T('retryBtn', {n: retryUrls.length});
         // 清空旧的失败记录，重试结果重新累计
         d.errors = [];
         const prevFailed = d.failed;
@@ -147,60 +147,56 @@ async function runBatchMedia() {
             if (rbd.results) d.results = d.results.concat(rbd.results);
             if (rbd.errors) d.errors = d.errors.concat(rbd.errors);
           } catch(e) {
-            rchunk.forEach(function(u){ d.failed++; d.errors.push({url: u, error: '重试网络异常: ' + e.message}); });
+            rchunk.forEach(function(u){ d.failed++; d.errors.push({url: u, error: T('retryNetError') + ': ' + e.message}); });
           }
         }
         const rescued = prevFailed - d.failed;
-        MA('🔁 重试完成，挽回 ' + (rescued > 0 ? rescued : 0) + ' 条', rescued > 0 ? 'ok' : 'info');
+        MA(T('retryDone', {n: rescued > 0 ? rescued : 0}), rescued > 0 ? 'ok' : 'info');
       }
     }
 
-    MA('🎉 全部完成: ' + d.succeeded + ' 成功, ' + d.failed + ' 失败', 'ok');
+    MA(T('allDone', {a: d.succeeded, b: d.failed}), 'ok');
     
     // 渲染结果
-    let html = '<h3>✅ 批量搬运完成</h3>';
+    let html = '<h3>' + T('batchDoneTitle') + '</h3>';
     html += '<div style="display:flex;gap:12px;margin:14px 0">';
-    html += '<div style="background:#e8f5e9;padding:10px 16px;border-radius:8px"><strong>' + d.succeeded + '</strong> 成功</div>';
+    html += '<div style="background:#e8f5e9;padding:10px 16px;border-radius:8px"><strong>' + d.succeeded + '</strong> ' + T('successLbl') + '</div>';
     if (d.failed > 0) {
-      html += '<div style="background:#ffebee;padding:10px 16px;border-radius:8px"><strong>' + d.failed + '</strong> 失败</div>';
+      html += '<div style="background:#ffebee;padding:10px 16px;border-radius:8px"><strong>' + d.failed + '</strong> ' + T('failLbl') + '</div>';
     }
     html += '</div>';
     
     if (d.results && d.results.length > 0) {
       // 添加批量发送到飞书按钮
-      html += '<div style="margin:16px 0"><button onclick="batchSendToFeishu()" id="batchFeishuBtn" style="padding:10px 20px;background:#00ba7c;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:14px;font-weight:500">📤 批量发送到飞书 (' + d.results.length + '条)</button></div>';
+      html += '<div style="margin:16px 0"><button onclick="batchSendToFeishu()" id="batchFeishuBtn" style="padding:10px 20px;background:#00ba7c;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:14px;font-weight:500">' + T('sendFeishuBtn', {n: d.results.length}) + '</button></div>';
       
-      html += '<h4 style="margin:20px 0 10px 0">📋 提取结果</h4>';
+      html += '<h4 style="margin:20px 0 10px 0">' + T('extractResults') + '</h4>';
       // 保存结果到全局，供批量发送使用
       window.batchResults = d.results;
-      console.log('🔍 保存的批量结果:', window.batchResults);
-      console.log('🔍 第一条数据示例:', window.batchResults[0]);
       
       d.results.forEach(function(item, idx) {
         html += '<div style="border:1px solid #e0e0e0;border-radius:10px;padding:16px;margin-bottom:12px">';
         html += '<div style="font-size:11px;color:#999;margin-bottom:6px">#' + (idx+1) + ' - ' + (item.category || 'General') + '</div>';
-        html += '<div style="font-size:13px;color:#333;margin-bottom:8px;line-height:1.5">' + (item.text || '[无文本]') + '</div>';
-        html += '<div style="font-size:12px;color:#666;margin-bottom:8px">📎 ' + (item.images || 0) + ' 图片' + (item.video ? ' + 视频' : '') + '</div>';
+        html += '<div style="font-size:13px;color:#333;margin-bottom:8px;line-height:1.5">' + (item.text || '') + '</div>';
+        html += '<div style="font-size:12px;color:#666;margin-bottom:8px">📎 ' + (item.images || 0) + ' ' + T('imgsLbl') + (item.video ? T('withVideo') : '') + '</div>';
         html += '<div style="display:flex;gap:6px;flex-wrap:wrap">';
-        html += '<a href="' + (item.postUrl || '#') + '" target="_blank" style="font-size:11px;color:#1d9bf0;text-decoration:none">🔗 原帖</a>';
+        html += '<a href="' + (item.postUrl || '#') + '" target="_blank" style="font-size:11px;color:#1d9bf0;text-decoration:none">🔗</a>';
         if (item.imagePaths && item.imagePaths.length > 0) {
           item.imagePaths.forEach(function(p, i) {
-            // p 格式是 'media/img_01.jpg'，需要直接拼接到 outputDir
             const url = '/output/_media/' + item.handle + '_' + item.tweetId + '/' + p;
-            html += '<a href="' + url + '" target="_blank" style="font-size:11px;color:#1d9bf0;text-decoration:none" download>📷 图' + (i+1) + '</a>';
+            html += '<a href="' + url + '" target="_blank" style="font-size:11px;color:#1d9bf0;text-decoration:none" download>📷 ' + (i+1) + '</a>';
           });
         }
         if (item.videoPath) {
-          // videoPath 格式是 'media/video.mp4'
           const vurl = '/output/_media/' + item.handle + '_' + item.tweetId + '/' + item.videoPath;
-          html += '<a href="' + vurl + '" target="_blank" style="font-size:11px;color:#1d9bf0;text-decoration:none" download>🎬 视频</a>';
+          html += '<a href="' + vurl + '" target="_blank" style="font-size:11px;color:#1d9bf0;text-decoration:none" download>🎬</a>';
         }
         html += '</div></div>';
       });
     }
     
     if (d.errors && d.errors.length > 0) {
-      html += '<h4 style="margin:20px 0 10px 0;color:#d32f2f">❌ 失败列表</h4>';
+      html += '<h4 style="margin:20px 0 10px 0;color:#d32f2f">' + T('failListTitle') + '</h4>';
       d.errors.forEach(function(err) {
         html += '<div style="background:#ffebee;border-radius:8px;padding:12px;margin-bottom:8px;font-size:12px">';
         html += '<strong>' + err.url + '</strong><br><span style="color:#666">' + err.error + '</span>';
@@ -215,7 +211,7 @@ async function runBatchMedia() {
   }
   
   MB.disabled = false;
-  MB.textContent = '🎬 开始搬运';
+  MB.textContent = T('btnMedia');
 }
 
 // 批量发送到飞书
@@ -234,7 +230,7 @@ async function batchSendToFeishu() {
   }
   
   btn.disabled = true;
-  btn.textContent = '⏳ 正在发送 (0/' + window.batchResults.length + ')...';
+  btn.textContent = T('sending', {n: '0/' + window.batchResults.length});
   
   let successCount = 0;
   let failCount = 0;
@@ -247,33 +243,24 @@ async function batchSendToFeishu() {
     
     await Promise.allSettled(batch.map(async (item) => {
       try {
-        console.log('🔍 准备发送到飞书的数据:', {
-          imagePaths: item.imagePaths,
-          videoPath: item.videoPath,
-          outputDir: item.outputDir,
-          handle: item.handle,
-          tweetId: item.tweetId
-        });
-        
         // 防御性检查
         if (!item.outputDir || !item.imagePaths) {
-          console.error('⚠️ 数据不完整:', item);
-          throw new Error('缺少outputDir或imagePaths');
+          throw new Error('missing outputDir/imagePaths');
         }
         
         const res = await fetch('/api/send-to-feishu-batch', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
           body: JSON.stringify({
-            content: item.text,  // 使用原文，不用翻译
-            tags: item.origTags || item.cnTags || '',  // 优先原文标签
+            content: item.text,
+            tags: item.origTags || item.cnTags || '',
             images: item.images || 0,
             mediaType: item.mediaType || (item.video ? '视频' : '图片'),
-            imagePaths: item.imagePaths || [],  // 传递相对路径数组
-            videoPath: item.videoPath || '',     // 传递视频相对路径
-            outputDir: item.outputDir,           // 传递输出目录
-            baseId: feishuTarget.baseId || '',   // 自定义多维表格（留空用默认）
-            tableId: feishuTarget.tableId || ''  // 自定义子表（留空用默认）
+            imagePaths: item.imagePaths || [],
+            videoPath: item.videoPath || '',
+            outputDir: item.outputDir,
+            baseId: feishuTarget.baseId || '',
+            tableId: feishuTarget.tableId || ''
           })
         });
         
@@ -282,7 +269,7 @@ async function batchSendToFeishu() {
           successCount++;
         } else {
           failCount++;
-          errors.push({ url: item.postUrl, error: data.error || '未知错误' });
+          errors.push({ url: item.postUrl, error: data.error || T('unknownError') });
         }
       } catch (e) {
         failCount++;
@@ -290,24 +277,24 @@ async function batchSendToFeishu() {
       }
       
       // 更新进度
-      btn.textContent = '⏳ 正在发送 (' + (successCount + failCount) + '/' + window.batchResults.length + ')...';
+      btn.textContent = T('sending', {n: (successCount + failCount) + '/' + window.batchResults.length});
     }));
   }
   
   // 完成
-  btn.textContent = '✅ 发送完成';
+  btn.textContent = '✅ ' + T('successLbl');
   btn.style.background = '#00ba7c';
   
-  let message = '批量发送完成！\\n\\n';
-  message += '✅ 成功: ' + successCount + '\\n';
+  let message = T('sendDone') + '\\n\\n';
+  message += '✅ ' + T('successLbl') + ': ' + successCount + '\\n';
   if (failCount > 0) {
-    message += '❌ 失败: ' + failCount + '\\n\\n';
-    message += '失败详情：\\n';
+    message += '❌ ' + T('failLbl') + ': ' + failCount + '\\n\\n';
+    message += T('failDetailTitle') + '\\n';
     errors.slice(0, 3).forEach(err => {
       message += '• ' + err.url + ': ' + err.error + '\\n';
     });
     if (errors.length > 3) {
-      message += '... 还有 ' + (errors.length - 3) + ' 个失败';
+      message += T('moreFailed', {n: errors.length - 3});
     }
   }
   
@@ -315,7 +302,7 @@ async function batchSendToFeishu() {
   
   setTimeout(() => {
     btn.disabled = false;
-    btn.textContent = '📤 批量发送到飞书';
+    btn.textContent = T('sendFeishuBtn', {n: window.batchResults.length});
   }, 2000);
 }
 
@@ -327,12 +314,12 @@ async function loadFeishuTables() {
   const url = urlInput.value.trim();
 
   if (!url) {
-    status.textContent = '⚠️ 请先粘贴飞书多维表格链接';
+    status.textContent = T('pasteFeishuFirst');
     status.style.color = '#d32f2f';
     return;
   }
 
-  status.textContent = '⏳ 正在加载子表...';
+  status.textContent = T('loadingTables');
   status.style.color = '#666';
   sel.style.display = 'none';
 
@@ -352,7 +339,7 @@ async function loadFeishuTables() {
     }
 
     if (!d.tables || d.tables.length === 0) {
-      status.textContent = '⚠️ 该表格下没有找到子表';
+      status.textContent = T('noTables');
       status.style.color = '#d32f2f';
       return;
     }
@@ -373,16 +360,16 @@ async function loadFeishuTables() {
     const applyTarget = () => {
       window.feishuTarget = { baseId: d.baseId, tableId: sel.value };
       const name = sel.options[sel.selectedIndex].textContent;
-      status.textContent = '✅ 将发送到子表：' + name;
+      status.textContent = T('willSendTo', {n: name});
       status.style.color = '#00ba7c';
     };
     sel.onchange = applyTarget;
     applyTarget();
 
-    status.textContent = '✅ 已加载 ' + d.tables.length + ' 个子表，请选择目标（当前：' + sel.options[sel.selectedIndex].textContent + '）';
+    status.textContent = T('tablesLoaded', {a: d.tables.length, n: sel.options[sel.selectedIndex].textContent});
     status.style.color = '#00ba7c';
   } catch (e) {
-    status.textContent = '❌ 加载失败: ' + e.message;
+    status.textContent = T('loadFail') + ': ' + e.message;
     status.style.color = '#d32f2f';
     window.feishuTarget = {};
   }
