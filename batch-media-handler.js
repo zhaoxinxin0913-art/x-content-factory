@@ -61,7 +61,17 @@ module.exports = async function handleBatchMedia(body, OUTPUT, downloadMedia, tr
       
       // 翻译（添加防御性检查）
       let cnText = result.post.text || '';
-      if (cnText && cnText.length > 0) {
+      // 纯链接内容不翻译，保持原文
+      const _noLink = cnText
+        .replace(/https?:\/\/\S+/gi,'')
+        .replace(/www\.\S+/gi,'')
+        .replace(/\S+\.(com|net|org|io|co|ly|me|tv|cn)\/?\S*/gi,'')
+        .replace(/@\w+/g,'')
+        .replace(/[\s\u200b-\u200d]+/g,'');
+      if (cnText && cnText.length > 0 && _noLink.length === 0) {
+        console.log(`🔗 [${idx + 1}] 纯链接内容，跳过翻译，保持原文`);
+        cnText = result.post.text;
+      } else if (cnText && cnText.length > 0) {
         try {
           cnText = await Promise.race([
             translateText(result.post.text),

@@ -89,12 +89,26 @@ function translateText(text,sl='th',tl='zh-CN'){
   });
 }
 
+// 判断是否为"纯链接"内容：去掉所有URL和@提及后无实际文字 → 不翻译，保持原文
+function isPureLink(text){
+  if(!text)return false;
+  let t=text
+    .replace(/https?:\/\/\S+/gi,'')   // http(s) 链接
+    .replace(/www\.\S+/gi,'')          // www 链接
+    .replace(/\S+\.(com|net|org|io|co|ly|me|tv|cn)\/?\S*/gi,'') // 裸域名链接
+    .replace(/@\w+/g,'')               // @提及
+    .replace(/[\s\u200b-\u200d]+/g,'');// 空白/零宽字符
+  return t.length===0;  // 去掉链接后啥也不剩=纯链接
+}
+
 async function translatePosts(posts){
   // 并行翻译（每批5条）
   for(let i=0;i<posts.length;i+=5){
     const batch=posts.slice(i,i+5).filter(p=>!p.cn||p.cn.length<=20);
     await Promise.all(batch.map(async p=>{
       try{
+        // 纯链接内容不翻译，保持原文
+        if(isPureLink(p.q)){p.cn=p.q;return;}
         const translated=await translateText(p.q);
         if(translated&&translated.length>5)p.cn=translated;
       }catch(e){}
@@ -1212,17 +1226,24 @@ const server=http.createServer(async(req,res)=>{
         
         // 翻译（同步等待，确保返回翻译结果）
         let cnText = result.post.text; // 默认原文
-        try {
-          cnText = await Promise.race([
-            translateText(result.post.text),
-            new Promise(resolve => setTimeout(() => resolve(result.post.text), 5000))
-          ]);
-          if (!cnText || cnText.length < 5) cnText = result.post.text;
-          // 更新到文件
+        if (isPureLink(result.post.text)) {
+          // 纯链接内容不翻译，保持原文
+          console.log('🔗 纯链接内容，跳过翻译，保持原文');
           result.post.cnText = cnText;
           fs.writeFileSync(path.join(jobDir,'data.json'),JSON.stringify(result,null,2));
-        } catch(e) {
-          console.error('翻译失败:', e.message);
+        } else {
+          try {
+            cnText = await Promise.race([
+              translateText(result.post.text),
+              new Promise(resolve => setTimeout(() => resolve(result.post.text), 5000))
+            ]);
+            if (!cnText || cnText.length < 5) cnText = result.post.text;
+            // 更新到文件
+            result.post.cnText = cnText;
+            fs.writeFileSync(path.join(jobDir,'data.json'),JSON.stringify(result,null,2));
+          } catch(e) {
+            console.error('翻译失败:', e.message);
+          }
         }
         
         // 分类
